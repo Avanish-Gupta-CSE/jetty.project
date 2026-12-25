@@ -471,12 +471,16 @@ public class ContainerLifeCycle extends AbstractLifeCycle implements Container, 
      * and then ensures that the added bean is started iff this container
      * is running.  Exception from nested calls to start are caught and
      * wrapped as RuntimeExceptions
+     * <p>If this call added the bean and starting it fails, the bean is removed
+     * from this container (and stopped), and any exception thrown while stopping
+     * it is added as a suppressed exception to the start failure.
+     * A bean that was already present is not removed.</p>
      *
      * @param lifecycle the managed lifecycle to add
      */
     public void addManaged(LifeCycle lifecycle)
     {
-        addBean(lifecycle, true);
+        boolean added = addBean(lifecycle, true);
         try
         {
             if (isRunning() && !lifecycle.isRunning())
@@ -484,11 +488,29 @@ public class ContainerLifeCycle extends AbstractLifeCycle implements Container, 
         }
         catch (RuntimeException | Error e)
         {
+            if (added)
+                rollbackAddedBean(lifecycle, e);
             throw e;
         }
         catch (Exception e)
         {
-            throw new RuntimeException(e);
+            RuntimeException failure = new RuntimeException(e);
+            if (added)
+                rollbackAddedBean(lifecycle, failure);
+            throw failure;
+        }
+    }
+
+    private void rollbackAddedBean(LifeCycle lifecycle, Throwable failure)
+    {
+        try
+        {
+            removeBean(lifecycle);
+        }
+        catch (Throwable stopFailure)
+        {
+            if (stopFailure != failure)
+                failure.addSuppressed(stopFailure);
         }
     }
 

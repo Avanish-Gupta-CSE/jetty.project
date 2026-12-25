@@ -31,6 +31,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -733,5 +734,118 @@ public class ContainerLifeCycleTest
 
         Collection<Bean> beans = container.getBeans(Bean.class);
         assertEquals(1, beans.size());
+    }
+
+    @Test
+    public void testAddManagedRollbackOnStartFailure() throws Exception
+    {
+        ContainerLifeCycle container = new TestContainerLifeCycle("container");
+        container.start();
+
+        TestContainerLifeCycle bean = new TestContainerLifeCycle("bean")
+        {
+            @Override
+            protected void doStart() throws Exception
+            {
+                super.doStart();
+                throw new IllegalStateException("start failure");
+            }
+        };
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> container.addManaged(bean));
+        assertEquals("start failure", failure.getMessage());
+        assertFalse(container.contains(bean));
+        assertFalse(bean.isRunning());
+        assertTrue(bean.isStopped());
+        assertEquals(1, bean.started.get());
+        assertEquals(1, bean.stopped.get());
+    }
+
+    @Test
+    public void testAddManagedRollbackStopsPartlyStartedBean() throws Exception
+    {
+        ContainerLifeCycle container = new TestContainerLifeCycle("container");
+        container.start();
+
+        TestContainerLifeCycle child = new TestContainerLifeCycle("child");
+        TestContainerLifeCycle bean = new TestContainerLifeCycle("bean")
+        {
+            @Override
+            protected void doStart() throws Exception
+            {
+                super.doStart();
+                // Add a managed bean while starting, so that it is started too.
+                addBean(child, true);
+                throw new IllegalStateException("start failure");
+            }
+        };
+
+        assertThrows(IllegalStateException.class, () -> container.addManaged(bean));
+        assertFalse(container.contains(bean));
+        assertFalse(bean.isRunning());
+        assertTrue(bean.isStopped());
+        assertEquals(1, child.started.get());
+        assertTrue(child.isStopped());
+        assertEquals(1, child.stopped.get());
+    }
+
+    @Test
+    public void testAddManagedDoesNotRollbackBeanAlreadyPresent() throws Exception
+    {
+        ContainerLifeCycle container = new TestContainerLifeCycle("container");
+        container.start();
+
+        TestContainerLifeCycle bean = new TestContainerLifeCycle("bean")
+        {
+            @Override
+            protected void doStart() throws Exception
+            {
+                super.doStart();
+                throw new IllegalStateException("start failure");
+            }
+        };
+
+        // Add the bean unmanaged while the container is running, so it is not started.
+        assertTrue(container.addBean(bean, false));
+        assertTrue(container.contains(bean));
+        assertTrue(container.isUnmanaged(bean));
+
+        // addManaged() sees that the bean is already present, then tries to start it.
+        assertThrows(IllegalStateException.class, () -> container.addManaged(bean));
+
+        // The pre-existing bean must neither be removed nor stopped by addManaged().
+        assertTrue(container.contains(bean));
+        assertTrue(container.isUnmanaged(bean));
+        assertTrue(bean.isFailed());
+        assertEquals(0, bean.stopped.get());
+    }
+
+    @Test
+    public void testAddManagedRollbackSuppressesStopFailure() throws Exception
+    {
+        ContainerLifeCycle container = new TestContainerLifeCycle("container");
+        container.start();
+
+        IllegalStateException startFailure = new IllegalStateException("start failure");
+        ContainerLifeCycle bean = new ContainerLifeCycle()
+        {
+            @Override
+            protected void doStart()
+            {
+                throw startFailure;
+            }
+
+            @Override
+            protected void doStop()
+            {
+                throw new IllegalArgumentException("stop failure");
+            }
+        };
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> container.addManaged(bean));
+        assertSame(startFailure, thrown);
+        assertFalse(container.contains(bean));
+        assertEquals(1, thrown.getSuppressed().length);
+        assertEquals("stop failure", thrown.getSuppressed()[0].getMessage());
     }
 }
